@@ -238,7 +238,7 @@ flowchart LR
 | Asynchronous aiohttp | An event loop overlaps waiting requests; far better concurrency | Packets still traverse sockets, user space, and a second backend connection |
 | TCP ingress with XDP | One-way rewriting can forward a SYN but cannot restore replies | A valid handshake needs reverse-path translation and connection state |
 | Stateless UDP + XDP | Isolates the forwarding cost without TCP state | Became the final design |
-| Native XDP | Earliest driver-level hook | Redirected frames were silently lost between the vmxnet3 NIC and the Docker bridge; the exact cause wasn't proven |
+| Native XDP | Earliest driver-level hook | Redirected frames were silently lost because the program redirected to the Docker bridge, which can't receive native XDP redirects |
 | **Generic XDP** | Still in-kernel and early, with `sk_buff` metadata the bridge needs | Stable forwarding in this environment |
 
 ## Troubleshooting
@@ -295,7 +295,7 @@ These HTTP experiments and the XDP tests use different protocols and per-request
 - **How the Linux receive path works.** I traced it from NIC and NAPI polling through `sk_buff` allocation, bridges, veth pairs, and network namespaces up to the socket, and learned where XDP sits in it.
 - **Writing code for the eBPF verifier.** Every packet pointer must be proven in bounds, every map lookup null-checked, and every loop bounded. Those constraints shape the algorithm (for example, the unrolled checksum).
 - **Measure at every boundary.** A single end-to-end percentage can't tell you where packets disappear; counters at the client, XDP hook, backend interface, and application can.
-- **Separate code bugs from infrastructure limits.** The hardest problem was native XDP redirects silently dropping frames. Tracing, `tcpdump`, `ethtool -S`, and `perf` showed the program running and rewriting headers correctly, with frames vanishing after `bpf_redirect`. I attributed this to the virtual NIC driver but never proved the exact cause; a Linux bridge can't receive native XDP redirects either, so the redirect target is another possible cause. In hindsight I should have set an earlier pivot point and validated the whole redirect path, both driver and target, before optimising higher-level logic.
+- **Check the whole path before blaming the infrastructure.** The hardest problem was native XDP redirects silently dropping frames. Tracing, `tcpdump`, `ethtool -S`, and `perf` showed the program running and rewriting headers correctly, with frames vanishing after `bpf_redirect`. At the time I blamed the virtual NIC driver. I later found that the redirect target was the problem: a Linux bridge can't receive native XDP redirects, so the kernel would have dropped those frames on any NIC. Generic mode worked because it sends packets through the bridge's normal transmit path. In hindsight I should have checked that the target supported native XDP before suspecting the driver.
 - **Scoping down is an engineering decision.** Narrowing from a stateful TCP design to a stateless UDP fast path made the core question measurable within the time and environment available.
 
 ## License
